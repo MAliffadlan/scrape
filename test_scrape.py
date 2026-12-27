@@ -35,4 +35,65 @@ assert m.load_cache("https://x")["text"] == "isi awal"
 m.save_cache("https://x", "isi baru")
 assert m.load_cache("https://x")["text"] == "isi baru"
 
+# regresi: XHTML dengan deklarasi encoding XML tidak boleh bikin lxml meledak
+XHTML = ('<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml">'
+         '<head><title>X</title></head><body><p>Halo dunia paragraf panjang.</p>'
+         '<a href="/lain">lain</a></body></html>')
+assert m.extract_selector(XHTML, "p", "https://a.com") == "Halo dunia paragraf panjang."
+assert "https://a.com/lain" in m.extract_meta(XHTML, "https://a.com")["links"]
+assert m.extract_tables(XHTML) == []
+
+# regresi: dokumen kosong -> error jelas, bukan traceback
+try:
+    m.extract_meta("", "https://a.com")
+    raise AssertionError("harusnya gagal")
+except RuntimeError as e:
+    assert "kosong" in str(e)
+
+# regresi: halaman latin-1 (header tanpa charset, charset cuma di <meta>) tidak boleh mojibake
+import http.server, threading, subprocess, json
+PAGE = ('<html><head><meta charset="iso-8859-1"><title>Caf\xe9</title></head><body><article><p>'
+        + ("Halaman lama berbahasa Indonesia dengan huruf khusus caf\u00e9 dan \u00e8. " * 12)
+        + "</p></article></body></html>").encode("latin-1")
+
+
+class _H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(PAGE)
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+try:
+    base = f"http://127.0.0.1:{port}"
+    assert "caf\u00e9" in m.extract_markdown(m.fetch_http(base + "/"), base + "/")
+    assert not m.extract_meta(m.fetch_http(base + "/"), base + "/")["links"]
+
+    # batch: dua URL beda query berslug sama tidak boleh saling timpa, error -> exit 1
+    tmp = tempfile.mkdtemp()
+    urls = os.path.join(tmp, "urls.txt")
+    with open(urls, "w") as f:
+        f.write(f"{base}/x?a=1\n{base}/x?a=2\n")
+    outdir = os.path.join(tmp, "out")
+    p = subprocess.run([sys.executable, SCRIPT, "-f", urls, "-o", outdir], capture_output=True, text=True)
+    files = sorted(x for x in os.listdir(outdir) if x.endswith(".md") or x.endswith(".json"))
+    assert p.returncode == 0, p.stderr
+    assert len([x for x in files if x != "ringkasan.json"]) == 2, files
+
+    bad = os.path.join(tmp, "bad.txt")
+    with open(bad, "w") as f:
+        f.write("http://127.0.0.1:1/mati\n")
+    p2 = subprocess.run([sys.executable, SCRIPT, "-f", bad, "-o", os.path.join(tmp, "out2")],
+                        capture_output=True, text=True)
+    assert p2.returncode == 1, p2.returncode
+finally:
+    srv.shutdown()
+
 print("SEMUA TES LULUS")

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # scrape - ambil isi halaman web jadi markdown/json/csv bersih.
 # Usage: scrape <url> [opsi]  |  scrape (mode interaktif)
-import argparse, csv, difflib, glob, hashlib, json, os, re, subprocess, sys, textwrap
+import argparse, csv, difflib, glob, hashlib, json, os, re, shutil, subprocess, sys, textwrap
 import urllib.parse
 
 import warnings
@@ -21,7 +21,13 @@ def find_chrome():
     if os.environ.get("SCRAPE_CHROME"):
         return os.environ["SCRAPE_CHROME"]
     hits = sorted(glob.glob(os.path.expanduser("~/.hermes/tools/chromium-*/chrome-linux64/chrome")))
-    return hits[-1] if hits else None
+    if hits:
+        return hits[-1]
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser"):
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
 
 
 def fetch_http(url):
@@ -29,7 +35,9 @@ def fetch_http(url):
                   follow_redirects=True, timeout=TIMEOUT)
     if r.status_code >= 400:
         raise RuntimeError(f"HTTP {r.status_code}")
-    return r.text
+    # bytes, bukan r.text: httpx default utf-8 kalau header tidak menyebut charset,
+    # padahal <meta charset> bisa bilang latin-1/shift-jis. trafilatura+lxml deteksi dari bytes.
+    return r.content
 
 
 def fetch_browser(url):
@@ -42,13 +50,34 @@ def fetch_browser(url):
         capture_output=True, text=True, timeout=60)
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(f"chromium gagal: {out.stderr.strip()[:200]}")
-    return out.stdout
+    return out.stdout.encode("utf-8")
+
+
+def _tree(html):
+    """lxml parser tunggal: str di-encode dulu (xml encoding decl bikin lxml marah di str)."""
+    if isinstance(html, str):
+        html = html.encode("utf-8")
+    if not html or not html.strip():
+        raise RuntimeError("halaman kosong")
+    return lxml_html.fromstring(html)
 
 
 def extract_text(html, url, sel=None):
     if sel:
         return extract_selector(html, sel, url)
     return extract_markdown(html, url)
+
+
+def _short_err(e):
+    msg = str(e)
+    if "NameResolution" in msg or "Name or service not known" in msg or "getaddrinfo" in msg:
+        return "domain tidak ditemukan"
+    if "Connection refused" in msg or "ConnectionRefused" in type(e).__name__:
+        return "koneksi ditolak"
+    if "timed out" in msg.lower() or "Timeout" in type(e).__name__:
+        return "timeout"
+    m = re.search(r"HTTP \d+", msg)
+    return m.group(0) if m else msg[:120]
 
 
 def get_page(url, args):
@@ -66,9 +95,9 @@ def get_page(url, args):
             text2 = extract_text(html2, url, args.sel)
             if html is None or len(text2) > len(text):
                 html, text, via = html2, text2, "browser"
-        except Exception as e:
+        except Exception:
             if html is None:
-                raise RuntimeError(str(e))
+                raise RuntimeError(_short_err(err) if err else "gagal ambil halaman")
     return html, text, via
 
 
@@ -80,10 +109,13 @@ def extract_markdown(html, url):
 
 
 def extract_meta(html, url):
-    meta = trafilatura.extract_metadata(html, default_url=url)
-    tree = lxml_html.fromstring(html)
+    tree = _tree(html)
+    try:
+        meta = trafilatura.extract_metadata(html, default_url=url)
+    except Exception:
+        meta = None
     links = sorted({urllib.parse.urljoin(url, a) for a in tree.xpath("//a/@href")
-                     if a and not a.startswith(("javascript:", "#", "mailto:"))})
+                     if a and not a.startswith(("javascript:", "#", "mailto:", "tel:", "data:"))})
     return {
         "url": url,
         "title": (meta.title if meta else None) or (tree.findtext(".//title") or "").strip(),
@@ -95,7 +127,7 @@ def extract_meta(html, url):
 
 
 def extract_selector(html, sel, url):
-    tree = lxml_html.fromstring(html)
+    tree = _tree(html)
     nodes = tree.cssselect(sel)
     parts = []
     for n in nodes:
@@ -106,7 +138,7 @@ def extract_selector(html, sel, url):
 
 
 def extract_tables(html):
-    tree = lxml_html.fromstring(html)
+    tree = _tree(html)
     tables = []
     for t in tree.xpath("//table"):
         rows = []
@@ -151,7 +183,13 @@ def scrape_one(url, args):
     except Exception as e:
         return f"GAGAL ambil {url}: {e}", True
 
-    meta = extract_meta(html, url)
+    if not text.strip() and not (args.csv or args.links or args.diff):
+        return f"GAGAL ambil {url}: halaman tidak berisi teks yang bisa diekstrak", True
+
+    try:
+        meta = extract_meta(html, url)
+    except Exception as e:
+        return f"GAGAL ambil {url}: {e}", True
 
     if args.diff:
         prev = load_cache(url)
@@ -255,6 +293,7 @@ def main():
     ap.add_argument("--sel", help="ambil elemen tertentu (CSS selector), mis. '.produk'")
     ap.add_argument("--links", action="store_true", help="cuma daftar link di halaman")
     ap.add_argument("--diff", action="store_true", help="bandingkan dengan hasil sebelumnya")
+    ap.add_argument("--version", action="version", version="scrape 1.1.0")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
@@ -263,16 +302,24 @@ def main():
         outdir = args.output or "scrape-out"
         os.makedirs(outdir, exist_ok=True)
         urls = [l.strip() for l in open(args.file) if l.strip() and not l.startswith("#")]
-        ringkasan = []
+        ringkasan, used, gagal = [], set(), 0
         for i, u in enumerate(urls, 1):
             out, err = scrape_one(u, args)
-            name = slug(u) + (".json" if args.json else ".csv" if args.csv else ".md")
+            ext = ".json" if args.json else ".csv" if args.csv else ".md"
+            name = slug(u) + ext
+            n = 2
+            while name in used:  # URL beda query bisa punya slug sama -> jangan saling timpa
+                name = f"{slug(u)}-{n}{ext}"
+                n += 1
+            used.add(name)
             if not err:
                 write_out(out, os.path.join(outdir, name))
+            else:
+                gagal += 1
             ringkasan.append({"url": u, "file": None if err else name, "error": out if err else None})
             print(f"[{i}/{len(urls)}] {'GAGAL' if err else 'OK'} {u}", file=sys.stderr)
         write_out(json.dumps(ringkasan, ensure_ascii=False, indent=2), os.path.join(outdir, "ringkasan.json"))
-        return 0
+        return 1 if gagal else 0
 
     if not args.url:
         interactive(args)

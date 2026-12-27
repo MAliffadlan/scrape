@@ -33,6 +33,8 @@ scrape                                     # mode interaktif
 `via` di output `--json` menunjukkan jalur yang dipakai: `http` atau `browser`.
 Cache `--diff` disimpan di `~/.cache/scrape/<sha1(url)>.json`.
 
+Halaman dibaca sebagai bytes lalu charset dideteksi dari HTML (jadi situs latin-1/Shift-JIS tidak jadi mojibake walau header tidak menyebut charset). Batch: URL dengan slug sama (beda query) dapat akhiran `-2`, `-3`; exit code 1 kalau ada URL yang gagal.
+
 ## Tes
 
 ```bash
