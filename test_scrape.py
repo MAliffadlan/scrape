@@ -116,6 +116,25 @@ try:
         raise AssertionError("harusnya gagal")
     except ValueError:
         pass
+    for bad_h in ([": x"], ["Na ma: x"], ["X: a\nb"]):
+        try:
+            m.build_headers(bad_h)
+            raise AssertionError("harusnya gagal: " + repr(bad_h))
+        except ValueError:
+            pass
+    try:
+        m.build_headers(None, "a=1\r\nX-Evil: 1")
+        raise AssertionError("harusnya gagal")
+    except ValueError:
+        pass
+
+    # selector valid tapi tidak cocok -> pesan jelas, bukan 'halaman tidak berisi teks'
+    ps = subprocess.run([sys.executable, SCRIPT, base + "/", "--sel", "td", "--timeout", "5"],
+                         capture_output=True, text=True)
+    assert ps.returncode == 1 and "tidak ada elemen yang cocok" in ps.stderr, ps.stdout + ps.stderr
+    pbad2 = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", ": x"],
+                            capture_output=True, text=True)
+    assert pbad2.returncode == 2 and "nama header tidak valid" in pbad2.stderr, pbad2.stderr
 
     # CLI: header salah / timeout 0 / --version
     pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],
