@@ -1,0 +1,294 @@
+#!/usr/bin/python3
+# scrape - ambil isi halaman web jadi markdown/json/csv bersih.
+# Usage: scrape <url> [opsi]  |  scrape (mode interaktif)
+import argparse, csv, difflib, glob, hashlib, json, os, re, subprocess, sys, textwrap
+import urllib.parse
+
+import warnings
+warnings.filterwarnings("ignore")
+
+import httpx
+import trafilatura
+from lxml import html as lxml_html
+
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+CACHE = os.path.expanduser("~/.cache/scrape")
+TIMEOUT = 15
+
+
+def find_chrome():
+    if os.environ.get("SCRAPE_CHROME"):
+        return os.environ["SCRAPE_CHROME"]
+    hits = sorted(glob.glob(os.path.expanduser("~/.hermes/tools/chromium-*/chrome-linux64/chrome")))
+    return hits[-1] if hits else None
+
+
+def fetch_http(url):
+    r = httpx.get(url, headers={"User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"},
+                  follow_redirects=True, timeout=TIMEOUT)
+    if r.status_code >= 400:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    return r.text
+
+
+def fetch_browser(url):
+    chrome = find_chrome()
+    if not chrome:
+        raise RuntimeError("chromium tidak ditemukan")
+    out = subprocess.run(
+        [chrome, "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+         "--virtual-time-budget=8000", "--dump-dom", url],
+        capture_output=True, text=True, timeout=60)
+    if out.returncode != 0 or not out.stdout.strip():
+        raise RuntimeError(f"chromium gagal: {out.stderr.strip()[:200]}")
+    return out.stdout
+
+
+def extract_text(html, url, sel=None):
+    if sel:
+        return extract_selector(html, sel, url)
+    return extract_markdown(html, url)
+
+
+def get_page(url, args):
+    """Ambil halaman: http dulu, fallback chromium kalau hasilnya kosong/gagal."""
+    html, via, text, err = None, None, "", None
+    try:
+        html = fetch_http(url)
+        via = "http"
+        text = extract_text(html, url, args.sel)
+    except Exception as e:
+        err = e
+    if html is None or len(text.strip()) < 100:
+        try:
+            html2 = fetch_browser(url)
+            text2 = extract_text(html2, url, args.sel)
+            if html is None or len(text2) > len(text):
+                html, text, via = html2, text2, "browser"
+        except Exception as e:
+            if html is None:
+                raise RuntimeError(str(e))
+    return html, text, via
+
+
+def extract_markdown(html, url):
+    md = trafilatura.extract(html, url=url, output_format="markdown",
+                               include_links=True, include_tables=True,
+                               favor_recall=True)
+    return md or ""
+
+
+def extract_meta(html, url):
+    meta = trafilatura.extract_metadata(html, default_url=url)
+    tree = lxml_html.fromstring(html)
+    links = sorted({urllib.parse.urljoin(url, a) for a in tree.xpath("//a/@href")
+                     if a and not a.startswith(("javascript:", "#", "mailto:"))})
+    return {
+        "url": url,
+        "title": (meta.title if meta else None) or (tree.findtext(".//title") or "").strip(),
+        "tanggal": meta.date if meta else None,
+        "situs": meta.sitename if meta else None,
+        "penulis": meta.author if meta else None,
+        "links": links,
+    }
+
+
+def extract_selector(html, sel, url):
+    tree = lxml_html.fromstring(html)
+    nodes = tree.cssselect(sel)
+    parts = []
+    for n in nodes:
+        txt = " ".join(n.text_content().split())
+        if txt:
+            parts.append(txt)
+    return "\n\n".join(parts)
+
+
+def extract_tables(html):
+    tree = lxml_html.fromstring(html)
+    tables = []
+    for t in tree.xpath("//table"):
+        rows = []
+        for tr in t.xpath(".//tr"):
+            cells = [" ".join(c.text_content().split()) for c in tr.xpath("./th|./td")]
+            if any(cells):
+                rows.append(cells)
+        if rows:
+            tables.append(rows)
+    return tables
+
+
+def slug(url):
+    u = urllib.parse.urlparse(url)
+    base = (u.netloc + u.path).strip("/").replace("/", "_") or "page"
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", base)[:80]
+    return base or "page"
+
+
+def load_cache(url):
+    p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
+    if os.path.exists(p):
+        with open(p) as f:
+            return json.load(f)
+    return None
+
+
+def save_cache(url, text):
+    os.makedirs(CACHE, exist_ok=True)
+    p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
+    with open(p, "w") as f:
+        json.dump({"url": url, "hash": hashlib.sha256(text.encode()).hexdigest(), "text": text}, f)
+
+
+def scrape_one(url, args):
+    """Return (output_string, is_error)."""
+    url = url.strip()
+    if not re.match(r"^https?://", url):
+        url = "https://" + url
+    try:
+        html, text, via = get_page(url, args)
+    except Exception as e:
+        return f"GAGAL ambil {url}: {e}", True
+
+    meta = extract_meta(html, url)
+
+    if args.diff:
+        prev = load_cache(url)
+        save_cache(url, text)
+        if not prev:
+            return f"baseline disimpan untuk {url} ({len(text)} karakter). Jalankan lagi nanti untuk bandingin.", False
+        if prev["hash"] == hashlib.sha256(text.encode()).hexdigest():
+            return f"TIDAK ADA PERUBAHAN: {url}", False
+        diff = "\n".join(difflib.unified_diff(
+            prev["text"].splitlines(), text.splitlines(),
+            fromfile="sebelum", tofile="sekarang", lineterm=""))
+        return f"BERUBAH: {url}\n\n{diff}", False
+
+    if args.csv:
+        tables = extract_tables(html)
+        if not tables:
+            return f"Tidak ada tabel di {url}", True
+        buf = []
+        for rows in tables:
+            for row in rows:
+                buf.append(",".join('"' + c.replace('"', '""') + '"' for c in row))
+            buf.append("")
+        return "\n".join(buf).strip() + "\n", False
+
+    if args.json:
+        payload = dict(meta)
+        payload["teks"] = text
+        payload["via"] = via
+        return json.dumps(payload, ensure_ascii=False, indent=2), False
+
+    if args.links:
+        return "\n".join(meta["links"]) or "(tidak ada link)", False
+
+    if args.sel:
+        return text, False
+
+    header = f"# {meta['title']}\n{url}\n" if meta.get("title") else f"{url}\n"
+    return header + "\n" + text, False
+
+
+def write_out(s, path):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(s if s.endswith("\n") else s + "\n")
+
+
+def interactive(args):
+    print("=" * 56)
+    print("  scrape - tempel link, dapat teks bersih")
+    print("  perintah: /json /csv /links /diff /sel <css> /out <file> /q")
+    print("=" * 56)
+    fmt = {}
+    while True:
+        try:
+            url = input("\nlink> ").strip()
+        except EOFError:
+            break
+        if not url or url == "/q":
+            break
+        if url.startswith("/"):
+            parts = url.split(maxsplit=1)
+            cmd = parts[0]
+            arg = parts[1].strip() if len(parts) > 1 else ""
+            if cmd == "/json":
+                args.json, args.csv, args.links, args.diff = True, False, False, False
+            elif cmd == "/csv":
+                args.csv, args.json, args.links, args.diff = True, False, False, False
+            elif cmd == "/links":
+                args.links, args.json, args.csv, args.diff = True, False, False, False
+            elif cmd == "/diff":
+                args.diff, args.json, args.csv, args.links = True, False, False, False
+            elif cmd == "/sel":
+                args.sel = arg or None
+            elif cmd == "/out":
+                fmt["out"] = arg
+            else:
+                print("perintah tidak dikenal:", cmd)
+            print("ok:", url)
+            continue
+
+        out, err = scrape_one(url, args)
+        if err:
+            print("\n" + out)
+            continue
+        if fmt.get("out"):
+            write_out(out, fmt["out"])
+            print(f"tersimpan -> {fmt['out']} ({len(out)} karakter)")
+        else:
+            print("\n" + out)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="scrape",
+        description="Ambil isi halaman web jadi markdown/json/csv bersih. Tanpa argumen = mode interaktif.")
+    ap.add_argument("url", nargs="?", help="URL yang mau di-scrape")
+    ap.add_argument("-f", "--file", help="file berisi daftar URL (satu per baris)")
+    ap.add_argument("-o", "--output", help="simpan ke file (atau folder untuk mode -f)")
+    ap.add_argument("--json", action="store_true", help="keluaran JSON (title, tanggal, teks, links)")
+    ap.add_argument("--csv", action="store_true", help="keluaran CSV dari tabel halaman")
+    ap.add_argument("--sel", help="ambil elemen tertentu (CSS selector), mis. '.produk'")
+    ap.add_argument("--links", action="store_true", help="cuma daftar link di halaman")
+    ap.add_argument("--diff", action="store_true", help="bandingkan dengan hasil sebelumnya")
+    args = ap.parse_args()
+    if sum([args.json, args.csv, args.links, args.diff]) > 1:
+        ap.error("pilih salah satu: --json / --csv / --links / --diff")
+
+    if args.file:
+        outdir = args.output or "scrape-out"
+        os.makedirs(outdir, exist_ok=True)
+        urls = [l.strip() for l in open(args.file) if l.strip() and not l.startswith("#")]
+        ringkasan = []
+        for i, u in enumerate(urls, 1):
+            out, err = scrape_one(u, args)
+            name = slug(u) + (".json" if args.json else ".csv" if args.csv else ".md")
+            if not err:
+                write_out(out, os.path.join(outdir, name))
+            ringkasan.append({"url": u, "file": None if err else name, "error": out if err else None})
+            print(f"[{i}/{len(urls)}] {'GAGAL' if err else 'OK'} {u}", file=sys.stderr)
+        write_out(json.dumps(ringkasan, ensure_ascii=False, indent=2), os.path.join(outdir, "ringkasan.json"))
+        return 0
+
+    if not args.url:
+        interactive(args)
+        return 0
+
+    out, err = scrape_one(args.url, args)
+    if err:
+        print(out, file=sys.stderr)
+        return 1
+    if args.output:
+        write_out(out, args.output)
+        print(f"tersimpan -> {args.output} ({len(out)} karakter)", file=sys.stderr)
+    else:
+        print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

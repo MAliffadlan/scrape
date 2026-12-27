@@ -1,0 +1,46 @@
+# scrape
+
+CLI kecil buat ambil isi halaman web jadi teks bersih. Cukup kasih link.
+
+- HTTP dulu (`httpx`, UA Chrome). Kalau hasil kosong atau gagal → otomatis buka Chromium headless (`--dump-dom`), jadi halaman ber-JS tetap kebaca.
+- Ekstraksi pakai `trafilatura`: nav, iklan, script kebuang, keluar markdown rapi.
+- Tanpa argumen → mode interaktif (tempel link, lalu perintah `/json /csv /links /diff /sel /out /q`).
+
+## Pasang
+
+Butuh Linux, Python 3, dan Chromium/Chrome headless (dicari di `~/.hermes/tools/chromium-*/chrome-linux64/chrome`; bisa dioverride lewat env `SCRAPE_CHROME`).
+
+```bash
+pip install --user trafilatura httpx cssselect   # atau --break-system-packages
+install -m755 scrape ~/bin/scrape                # ~/bin harus ada di PATH
+scrape --help
+```
+
+## Pakai
+
+```bash
+scrape https://contoh.com/artikel          # markdown ke layar
+scrape https://contoh.com --json           # {url,title,tanggal,situs,penulis,links,teks,via}
+scrape https://contoh.com --sel ".produk"  # ambil elemen CSS tertentu saja
+scrape https://contoh.com --csv            # semua <table> jadi CSV
+scrape https://contoh.com --links          # daftar link absolut unik
+scrape https://contoh.com --diff           # simpan baseline, lalu cetak unified diff kalau berubah
+scrape https://contoh.com -o hasil.md      # simpan ke file
+scrape -f urls.txt -o out/                 # batch: satu file per URL + out/ringkasan.json
+scrape                                     # mode interaktif
+```
+
+`via` di output `--json` menunjukkan jalur yang dipakai: `http` atau `browser`.
+Cache `--diff` disimpan di `~/.cache/scrape/<sha1(url)>.json`.
+
+## Tes
+
+```bash
+python3 test_scrape.py     # tanpa jaringan; harus cetak SEMUA TES LULUS
+```
+
+## Batas yang diketahui
+
+- Situs dengan proteksi bot berat (Cloudflare, login) tidak ditangani; tidak ada rotasi proxy/CAPTCHA solver.
+- `--diff` membandingkan teks markdown hasil ekstraksi; kalau halaman berubah karena iklan/acak, diff bisa ikut masuk.
+- Chromium headless butuh `--no-sandbox` di sebagian mesin; skrip sudah memasangnya.
