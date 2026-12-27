@@ -72,10 +72,12 @@ PAGE = ('<html><head><meta charset="iso-8859-1"><title>Caf\xe9</title></head><bo
         + ("Halaman lama berbahasa Indonesia dengan huruf khusus caf\u00e9 dan \u00e8. " * 12)
         + "</p></article></body></html>").encode("latin-1")
 HITS = {"n": 0}
+LAST = {}
 
 
 class _H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        LAST["headers"] = {k.lower(): v for k, v in self.headers.items()}
         if self.path == "/blip":
             HITS["n"] += 1
             if HITS["n"] == 1:
@@ -101,6 +103,39 @@ try:
     # 503 sekali -> diulang sekali dan berhasil
     assert "caf\u00e9" in m.extract_markdown(m.fetch_http(base + "/blip"), base + "/blip")
     assert HITS["n"] == 2, HITS
+
+    # header & cookie custom ikut terkirim, UA default tetap
+    hdr = m.build_headers(["X-Uji: halo", "Authorization: Bearer abc"], "a=1; b=2")
+    assert "caf\u00e9" in m.extract_markdown(m.fetch_http(base + "/", hdr, 5), base + "/")
+    assert LAST["headers"].get("x-uji") == "halo", LAST
+    assert LAST["headers"].get("authorization") == "Bearer abc", LAST
+    assert LAST["headers"].get("cookie") == "a=1; b=2", LAST
+    assert LAST["headers"].get("user-agent", "").startswith("Mozilla"), LAST
+    try:
+        m.build_headers(["bukan-header"])
+        raise AssertionError("harusnya gagal")
+    except ValueError:
+        pass
+
+    # CLI: header salah / timeout 0 / --version
+    pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],
+                           capture_output=True, text=True)
+    assert pbad.returncode == 2 and "Nama: Nilai" in pbad.stderr, pbad.stderr
+    pt = subprocess.run([sys.executable, SCRIPT, base + "/", "--timeout", "0"],
+                         capture_output=True, text=True)
+    assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
+    pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
+    assert pv.stdout.strip() == "scrape 1.2.0", pv.stdout
+    pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
+                           "--timeout", "5", "--json"], capture_output=True, text=True)
+    assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr
+    assert LAST["headers"].get("x-uji") == "cli", LAST
+
+    # mode interaktif: /header /cookie /timeout /help
+    pint = subprocess.run([sys.executable, SCRIPT], input="/header X-Uji: interaktif\n/cookie a=1\n"
+                          "/timeout 5\n/help\n/q\n", capture_output=True, text=True)
+    assert "header diset" in pint.stdout and "cookie diset" in pint.stdout, pint.stdout
+    assert "timeout: 5.0 detik" in pint.stdout, pint.stdout
 
     # batch: dua URL beda query berslug sama tidak boleh saling timpa, error -> exit 1
     tmp = tempfile.mkdtemp()

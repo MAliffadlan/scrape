@@ -4,7 +4,7 @@ CLI kecil buat ambil isi halaman web jadi teks bersih. Cukup kasih link.
 
 - HTTP dulu (`httpx`, UA Chrome). Kalau hasil kosong atau gagal → otomatis buka Chromium headless (`--dump-dom`), jadi halaman ber-JS tetap kebaca.
 - Ekstraksi pakai `trafilatura`: nav, iklan, script kebuang, keluar markdown rapi.
-- Tanpa argumen → mode interaktif (tempel link, lalu perintah `/json /csv /links /diff /sel /out /q`).
+- Tanpa argumen → mode interaktif (tempel link, lalu perintah `/json /csv /links /diff /sel /out /header /cookie /timeout /help /q`).
 
 ## Pasang
 
@@ -26,6 +26,9 @@ scrape https://contoh.com --csv            # semua <table> jadi CSV
 scrape https://contoh.com --links          # daftar link absolut unik
 scrape https://contoh.com --diff           # simpan baseline, lalu cetak unified diff kalau berubah
 scrape https://contoh.com -o hasil.md      # simpan ke file
+scrape https://contoh.com --header "Authorization: Bearer x" --header "X-Api: 1"
+scrape https://contoh.com --cookie "session=abc; user=1"
+scrape https://contoh.com --timeout 30     # batas waktu per request (detik), default 15
 scrape -f urls.txt -o out/                 # batch: satu file per URL + out/ringkasan.json
 scrape                                     # mode interaktif
 ```
@@ -37,6 +40,8 @@ Halaman dibaca sebagai bytes lalu charset dideteksi dari HTML (jadi situs latin-
 
 Kalau dapat 429/502/503/504, request diulang sekali setelah 1,5 detik. Hanya URL `http://` dan `https://` yang didukung; selector CSS dicek dulu sebelum fetch.
 
+`--header` / `--cookie` hanya dikirim di jalur HTTP. Kalau halaman akhirnya dibuka lewat Chromium, muncul peringatan di stderr karena `--dump-dom` tidak membawa header custom. `--timeout` berlaku untuk request HTTP dan proses Chromium (minimal 5 detik untuk Chromium).
+
 ## Tes
 
 ```bash
@@ -45,6 +50,6 @@ python3 test_scrape.py     # tanpa jaringan; harus cetak SEMUA TES LULUS
 
 ## Batas yang diketahui
 
-- Situs dengan proteksi bot berat (Cloudflare, login) tidak ditangani; tidak ada rotasi proxy/CAPTCHA solver.
+- Situs dengan proteksi bot berat (Cloudflare, CAPTCHA) tidak ditangani; tidak ada rotasi proxy/CAPTCHA solver. Halaman ber-login bisa lewat `--cookie`/`--header` selama isinya bisa diambil dengan HTTP biasa.
 - `--diff` membandingkan teks markdown hasil ekstraksi; kalau halaman berubah karena iklan/acak, diff bisa ikut masuk.
 - Chromium headless butuh `--no-sandbox` di sebagian mesin; skrip sudah memasangnya.
