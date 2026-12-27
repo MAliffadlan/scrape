@@ -49,6 +49,10 @@ def build_headers(header_list=None, cookie=None):
     return h
 
 
+class NotWebPage(RuntimeError):
+    """Konten bukan halaman web (PDF/gambar/dll) — fallback browser tidak akan menolong."""
+
+
 def fetch_http(url, headers=None, timeout=TIMEOUT):
     h = {"User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"}
     if headers:
@@ -60,6 +64,10 @@ def fetch_http(url, headers=None, timeout=TIMEOUT):
             continue
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}")
+        ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if ctype and not (ctype.startswith("text/") or "html" in ctype or "xml" in ctype
+                          or "json" in ctype or ctype == "application/octet-stream"):
+            raise NotWebPage(f"bukan halaman web (content-type: {ctype})")
         # bytes, bukan r.text: httpx default utf-8 kalau header tidak menyebut charset,
         # padahal <meta charset> bisa bilang latin-1/shift-jis. trafilatura+lxml deteksi dari bytes.
         return r.content
@@ -114,6 +122,8 @@ def get_page(url, args):
         html = fetch_http(url, headers, timeout)
         via = "http"
         text = extract_text(html, url, args.sel)
+    except NotWebPage:
+        raise
     except Exception as e:
         err = e
     if html is None or len(text.strip()) < 100:

@@ -84,6 +84,13 @@ class _H(http.server.BaseHTTPRequestHandler):
                 self.send_response(503)
                 self.end_headers()
                 return
+        if self.path == "/pdf":
+            body = b"%PDF-1.4\n%binary\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -103,6 +110,10 @@ try:
     # 503 sekali -> diulang sekali dan berhasil
     assert "caf\u00e9" in m.extract_markdown(m.fetch_http(base + "/blip"), base + "/blip")
     assert HITS["n"] == 2, HITS
+    # content-type bukan halaman web -> pesan jelas, bukan 'tidak berisi teks'
+    ppdf = subprocess.run([sys.executable, SCRIPT, base + "/pdf", "--timeout", "5"],
+                           capture_output=True, text=True)
+    assert ppdf.returncode == 1 and "bukan halaman web" in ppdf.stderr, ppdf.stdout + ppdf.stderr
 
     # header & cookie custom ikut terkirim, UA default tetap
     hdr = m.build_headers(["X-Uji: halo", "Authorization: Bearer abc"], "a=1; b=2")
