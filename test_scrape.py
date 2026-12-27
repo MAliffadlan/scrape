@@ -154,6 +154,14 @@ try:
     pmiss = subprocess.run([sys.executable, SCRIPT, "-f", os.path.join(d, "tidakada.txt")],
                             capture_output=True, text=True)
     assert pmiss.returncode == 1 and "GAGAL buka" in pmiss.stderr, pmiss.stdout + pmiss.stderr
+    # kombinasi flag yang tidak masuk akal ditolak argparse
+    pcomb = subprocess.run([sys.executable, SCRIPT, base + "/", "--links", "--sel", "a"],
+                            capture_output=True, text=True)
+    assert pcomb.returncode == 2 and "--sel tidak dipakai" in pcomb.stderr, pcomb.stderr
+    # batch ke folder yang tidak bisa dibuat -> exit 1, tanpa traceback
+    pbfail = subprocess.run([sys.executable, SCRIPT, "-f", os.path.join(tempfile.mkdtemp(), "u.txt")],
+                             capture_output=True, text=True)
+    assert pbfail.returncode == 1 and "Traceback" not in pbfail.stderr, pbfail.stderr
 
     # CLI: header salah / timeout 0 / --version
     pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],

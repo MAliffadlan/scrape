@@ -405,6 +405,8 @@ def main():
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
+    if args.sel and (args.links or args.csv):
+        ap.error("--sel tidak dipakai bersama --links/--csv")
     try:
         args.headers = build_headers(args.header, args.cookie)
     except ValueError as e:
@@ -416,6 +418,10 @@ def main():
         outdir = args.output or "scrape-out"
         try:
             os.makedirs(outdir, exist_ok=True)
+        except OSError as e:
+            print(f"GAGAL buat folder {outdir}: {e.strerror or e}", file=sys.stderr)
+            return 1
+        try:
             urls = [l.strip() for l in open(args.file, encoding="utf-8")
                     if l.strip() and not l.startswith("#")]
         except OSError as e:
@@ -432,12 +438,19 @@ def main():
                 n += 1
             used.add(name)
             if not err:
-                write_out(out, os.path.join(outdir, name))
-            else:
+                try:
+                    write_out(out, os.path.join(outdir, name))
+                except OSError as e:
+                    err = f"GAGAL simpan {name}: {e.strerror or e}"
+            if err:
                 gagal += 1
-            ringkasan.append({"url": u, "file": None if err else name, "error": out if err else None})
+            ringkasan.append({"url": u, "file": None if err else name, "error": err or None})
             print(f"[{i}/{len(urls)}] {'GAGAL' if err else 'OK'} {u}", file=sys.stderr)
-        write_out(json.dumps(ringkasan, ensure_ascii=False, indent=2), os.path.join(outdir, "ringkasan.json"))
+        try:
+            write_out(json.dumps(ringkasan, ensure_ascii=False, indent=2), os.path.join(outdir, "ringkasan.json"))
+        except OSError as e:
+            print(f"GAGAL simpan ringkasan.json: {e.strerror or e}", file=sys.stderr)
+            return 1
         return 1 if gagal else 0
 
     if not args.url:
