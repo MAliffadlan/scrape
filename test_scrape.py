@@ -50,15 +50,38 @@ try:
 except RuntimeError as e:
     assert "kosong" in str(e)
 
+# regresi: selector CSS salah -> pesan jelas, skema non-http ditolak, tabel bertingkat tidak dobel
+assert m.validate_selector("div.produk") is None
+assert "tidak valid" in (m.validate_selector("div[[[") or "")
+NS = types.SimpleNamespace(sel="div[[[", json=False, csv=False, links=False, diff=False)
+out, err = m.scrape_one("https://contoh.com", NS)
+assert err and "selector CSS tidak valid" in out, out
+out, err = m.scrape_one("ftp://contoh.com/x", types.SimpleNamespace(sel=None, json=False, csv=False, links=False, diff=False))
+assert err and "hanya mendukung http/https" in out, out
+NESTED = ("<table><tr><td>luar1</td></tr><tr><td><table><tr><td>dalam</td></tr></table></td></tr>"
+          "<tr><td>luar2</td></tr></table>")
+assert m.extract_tables(NESTED) == [[["luar1"], ["dalam"], ["luar2"]],
+                                    [["dalam"]]], m.extract_tables(NESTED)
+tmp_out = os.path.join(tempfile.mkdtemp(), "u.md")
+m.write_out("Caf\u00e9 \u4e2d\u6587", tmp_out)
+assert open(tmp_out, encoding="utf-8").read() == "Caf\u00e9 \u4e2d\u6587\n"
+
 # regresi: halaman latin-1 (header tanpa charset, charset cuma di <meta>) tidak boleh mojibake
-import http.server, threading, subprocess, json
+import http.server, threading, subprocess, json, time
 PAGE = ('<html><head><meta charset="iso-8859-1"><title>Caf\xe9</title></head><body><article><p>'
         + ("Halaman lama berbahasa Indonesia dengan huruf khusus caf\u00e9 dan \u00e8. " * 12)
         + "</p></article></body></html>").encode("latin-1")
+HITS = {"n": 0}
 
 
 class _H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/blip":
+            HITS["n"] += 1
+            if HITS["n"] == 1:
+                self.send_response(503)
+                self.end_headers()
+                return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -75,6 +98,9 @@ try:
     base = f"http://127.0.0.1:{port}"
     assert "caf\u00e9" in m.extract_markdown(m.fetch_http(base + "/"), base + "/")
     assert not m.extract_meta(m.fetch_http(base + "/"), base + "/")["links"]
+    # 503 sekali -> diulang sekali dan berhasil
+    assert "caf\u00e9" in m.extract_markdown(m.fetch_http(base + "/blip"), base + "/blip")
+    assert HITS["n"] == 2, HITS
 
     # batch: dua URL beda query berslug sama tidak boleh saling timpa, error -> exit 1
     tmp = tempfile.mkdtemp()

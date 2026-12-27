@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # scrape - ambil isi halaman web jadi markdown/json/csv bersih.
 # Usage: scrape <url> [opsi]  |  scrape (mode interaktif)
-import argparse, csv, difflib, glob, hashlib, json, os, re, shutil, subprocess, sys, textwrap
+import argparse, difflib, glob, hashlib, json, os, re, shutil, subprocess, sys, time
 import urllib.parse
 
 import warnings
@@ -31,13 +31,17 @@ def find_chrome():
 
 
 def fetch_http(url):
-    r = httpx.get(url, headers={"User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"},
-                  follow_redirects=True, timeout=TIMEOUT)
-    if r.status_code >= 400:
-        raise RuntimeError(f"HTTP {r.status_code}")
-    # bytes, bukan r.text: httpx default utf-8 kalau header tidak menyebut charset,
-    # padahal <meta charset> bisa bilang latin-1/shift-jis. trafilatura+lxml deteksi dari bytes.
-    return r.content
+    for attempt in (1, 2):
+        r = httpx.get(url, headers={"User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"},
+                      follow_redirects=True, timeout=TIMEOUT)
+        if r.status_code in (429, 502, 503, 504) and attempt == 1:
+            time.sleep(1.5)
+            continue
+        if r.status_code >= 400:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        # bytes, bukan r.text: httpx default utf-8 kalau header tidak menyebut charset,
+        # padahal <meta charset> bisa bilang latin-1/shift-jis. trafilatura+lxml deteksi dari bytes.
+        return r.content
 
 
 def fetch_browser(url):
@@ -142,7 +146,7 @@ def extract_tables(html):
     tables = []
     for t in tree.xpath("//table"):
         rows = []
-        for tr in t.xpath(".//tr"):
+        for tr in t.xpath("./tr|./thead/tr|./tbody/tr|./tfoot/tr"):
             cells = [" ".join(c.text_content().split()) for c in tr.xpath("./th|./td")]
             if any(cells):
                 rows.append(cells)
@@ -161,7 +165,7 @@ def slug(url):
 def load_cache(url):
     p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
     if os.path.exists(p):
-        with open(p) as f:
+        with open(p, encoding="utf-8") as f:
             return json.load(f)
     return None
 
@@ -169,15 +173,29 @@ def load_cache(url):
 def save_cache(url, text):
     os.makedirs(CACHE, exist_ok=True)
     p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
-    with open(p, "w") as f:
+    with open(p, "w", encoding="utf-8") as f:
         json.dump({"url": url, "hash": hashlib.sha256(text.encode()).hexdigest(), "text": text}, f)
+
+
+def validate_selector(sel):
+    try:
+        lxml_html.fromstring("<div></div>").cssselect(sel)
+        return None
+    except Exception as e:
+        return f"selector CSS tidak valid: {sel!r} ({str(e).splitlines()[0][:100]})"
 
 
 def scrape_one(url, args):
     """Return (output_string, is_error)."""
     url = url.strip()
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url) and not re.match(r"^https?://", url):
+        return f"GAGAL ambil {url}: hanya mendukung http/https", True
     if not re.match(r"^https?://", url):
         url = "https://" + url
+    if args.sel:
+        bad = validate_selector(args.sel)
+        if bad:
+            return f"GAGAL ambil {url}: {bad}", True
     try:
         html, text, via = get_page(url, args)
     except Exception as e:
@@ -232,7 +250,7 @@ def scrape_one(url, args):
 
 def write_out(s, path):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(s if s.endswith("\n") else s + "\n")
 
 
@@ -262,6 +280,9 @@ def interactive(args):
             elif cmd == "/diff":
                 args.diff, args.json, args.csv, args.links = True, False, False, False
             elif cmd == "/sel":
+                if arg and validate_selector(arg):
+                    print(validate_selector(arg))
+                    continue
                 args.sel = arg or None
             elif cmd == "/out":
                 fmt["out"] = arg
@@ -301,7 +322,8 @@ def main():
     if args.file:
         outdir = args.output or "scrape-out"
         os.makedirs(outdir, exist_ok=True)
-        urls = [l.strip() for l in open(args.file) if l.strip() and not l.startswith("#")]
+        urls = [l.strip() for l in open(args.file, encoding="utf-8")
+                if l.strip() and not l.startswith("#")]
         ringkasan, used, gagal = [], set(), 0
         for i, u in enumerate(urls, 1):
             out, err = scrape_one(u, args)
