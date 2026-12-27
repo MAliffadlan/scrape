@@ -497,7 +497,9 @@ def main():
                     help="header HTTP tambahan (boleh berkali-kali), mis. --header 'Authorization: Bearer x'")
     ap.add_argument("--cookie", help="cookie mentah, mis. --cookie 'session=abc; user=1'")
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
-    ap.add_argument("--version", action="version", version="scrape 1.2.3")
+    ap.add_argument("--delay", type=float, default=0.5,
+                    metavar="DETIK", help="jeda antar URL di mode -f (default 0.5, 0 = tanpa jeda)")
+    ap.add_argument("--version", action="version", version="scrape 1.2.4")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
@@ -511,6 +513,8 @@ def main():
         ap.error("pilih salah satu: URL atau -f (file daftar URL)")
     if not valid_timeout(args.timeout):
         ap.error("--timeout harus angka positif yang wajar (mis. 15)")
+    if not (isinstance(args.delay, (int, float)) and math.isfinite(args.delay) and args.delay >= 0):
+        ap.error("--delay harus angka >= 0 (mis. 0.5)")
 
     if args.file:
         outdir = args.output or "scrape-out"
@@ -527,6 +531,8 @@ def main():
             return 1
         ringkasan, used, gagal = [], set(), 0
         for i, u in enumerate(urls, 1):
+            if i > 1 and args.delay:
+                time.sleep(args.delay)  # jeda supaya tidak dianggap flooding / kena 429
             out, err = scrape_one(u, args)
             ext = ".json" if args.json else ".csv" if args.csv else ".md"
             su = slug(normalize_url(u)[0])

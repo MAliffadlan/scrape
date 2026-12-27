@@ -31,6 +31,7 @@ scrape https://contoh.com --header "Authorization: Bearer x" --header "X-Api: 1"
 scrape https://contoh.com --cookie "session=abc; user=1"
 scrape https://contoh.com --timeout 30     # batas waktu per request (detik), default 15
 scrape -f urls.txt -o out/                 # batch: satu file per URL + out/ringkasan.json
+scrape -f urls.txt -o out/ --delay 0       # batch tanpa jeda (default 0.5 detik antar URL)
 scrape                                     # mode interaktif
 ```
 

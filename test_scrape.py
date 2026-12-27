@@ -262,6 +262,31 @@ try:
     assert "--sel tidak dipakai bersama --links/--csv" in pint2.stdout, pint2.stdout
     assert "ok: /links" in pint2.stdout, pint2.stdout
 
+    # --delay: nilai tidak valid ditolak, dan jeda benar-benar dipakai
+    for bad_d in ("-1", "nan", "inf", "abc"):
+        pbd = subprocess.run([sys.executable, SCRIPT, base + "/", "--delay", bad_d],
+                              capture_output=True, text=True)
+        assert pbd.returncode == 2 and "--delay" in pbd.stderr, (bad_d, pbd.returncode, pbd.stderr)
+    tmpd = tempfile.mkdtemp()
+    dlist = os.path.join(tmpd, "u.txt")
+    with open(dlist, "w") as f:
+        f.write(f"{base}/\n{base}/x\n{base}/y\n")
+    t0 = time.time()
+    p_fast = subprocess.run([sys.executable, SCRIPT, "-f", dlist, "-o", os.path.join(tmpd, "a"), "--delay", "0"],
+                             capture_output=True, text=True)
+    fast = time.time() - t0
+    assert p_fast.returncode == 0, p_fast.stderr
+    t0 = time.time()
+    p_slow = subprocess.run([sys.executable, SCRIPT, "-f", dlist, "-o", os.path.join(tmpd, "b"), "--delay", "0.7"],
+                             capture_output=True, text=True)
+    slow = time.time() - t0
+    assert p_slow.returncode == 0, p_slow.stderr
+    assert slow - fast >= 1.2, (fast, slow)  # 2 jeda x 0.7s
+    # satu URL: --delay tidak memperlambat apa pun
+    t0 = time.time()
+    subprocess.run([sys.executable, SCRIPT, base + "/", "--delay", "2"], capture_output=True)
+    assert time.time() - t0 < 2, "delay tidak boleh berlaku untuk URL tunggal"
+
     # Ctrl-C saat menunggu -> pesan rapi, bukan traceback
     import signal as _sig, socket as _sock
     hang = _sock.socket()
@@ -287,7 +312,7 @@ try:
                          capture_output=True, text=True)
     assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
     pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert pv.stdout.strip() == "scrape 1.2.3", pv.stdout
+    assert pv.stdout.strip() == "scrape 1.2.4", pv.stdout
     pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
                            "--timeout", "5", "--json"], capture_output=True, text=True)
     assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr
