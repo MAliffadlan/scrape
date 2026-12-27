@@ -67,6 +67,13 @@ class Blocked(RuntimeError):
     """Halaman diproteksi bot-check (Cloudflare/dll) — fallback browser biasanya juga gagal."""
 
 
+class HttpStatus(RuntimeError):
+    """Server balas status HTTP >= 400. Kode akhir (404/410) tidak akan berubah kalau dibuka browser."""
+    def __init__(self, code):
+        self.code = code
+        super().__init__(f"HTTP {code}")
+
+
 CHALLENGE_MARKERS = (b"cf-browser-verification", b"__cf_chl", b"Just a moment...",
                      b"Attention Required! | Cloudflare", b"Checking your browser before accessing")
 
@@ -81,7 +88,7 @@ def fetch_http(url, headers=None, timeout=TIMEOUT):
             time.sleep(1.5)
             continue
         if r.status_code >= 400:
-            raise RuntimeError(f"HTTP {r.status_code}")
+            raise HttpStatus(r.status_code)
         low = r.content[:6000].lower()
         if any(mark.lower() in low for mark in CHALLENGE_MARKERS):
             raise Blocked("halaman diproteksi bot-check (Cloudflare), tidak bisa diambil tanpa browser sungguhan")
@@ -143,6 +150,10 @@ def _short_err(e):
             return f"{code} (ditolak server — kemungkinan butuh login, cookie, atau proteksi bot)"
         if code == "HTTP 429":
             return f"{code} (terlalu banyak request, coba lagi nanti)"
+        if code in ("HTTP 404", "HTTP 410"):
+            return f"{code} (halaman tidak ada)"
+        if code == "HTTP 451":
+            return f"{code} (diblokir atas dasar hukum di wilayah server)"
         return code
     return msg[:120]
 
@@ -158,6 +169,11 @@ def get_page(url, args):
         text = extract_text(html, url, args.sel)
     except NotWebPage:
         raise
+    except HttpStatus as e:
+        if e.code in (404, 410, 451):
+            # status final: browser tidak akan mengubahnya, jangan buang waktu 4 detik
+            raise RuntimeError(_short_err(e))
+        err = e
     except Exception as e:
         err = e
     if html is None or len(text.strip()) < 100:
@@ -499,7 +515,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
     ap.add_argument("--delay", type=float, default=0.5,
                     metavar="DETIK", help="jeda antar URL di mode -f (default 0.5, 0 = tanpa jeda)")
-    ap.add_argument("--version", action="version", version="scrape 1.2.4")
+    ap.add_argument("--version", action="version", version="scrape 1.2.5")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
