@@ -13,7 +13,7 @@ from lxml import html as lxml_html
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-CACHE = os.path.expanduser("~/.cache/scrape")
+CACHE = os.environ.get("SCRAPE_CACHE") or os.path.expanduser("~/.cache/scrape")
 TIMEOUT = 15
 
 
@@ -191,8 +191,11 @@ def slug(url):
 def load_cache(url):
     p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
     if os.path.exists(p):
-        with open(p, encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(p, encoding="utf-8") as f:
+                return json.load(f)
+        except (ValueError, OSError):
+            return None  # cache rusak/terpotong -> anggap belum ada baseline
     return None
 
 
@@ -238,8 +241,11 @@ def scrape_one(url, args):
         return f"GAGAL ambil {url}: {e}", True
 
     if args.diff:
-        prev = load_cache(url)
-        save_cache(url, text)
+        try:
+            prev = load_cache(url)
+            save_cache(url, text)
+        except OSError as e:
+            return f"GAGAL cache {url}: {e.strerror or e}", True
         if not prev:
             return f"baseline disimpan untuk {url} ({len(text)} karakter). Jalankan lagi nanti untuk bandingin.", False
         if prev["hash"] == hashlib.sha256(text.encode()).hexdigest():

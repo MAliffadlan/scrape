@@ -163,6 +163,21 @@ try:
                              capture_output=True, text=True)
     assert pbfail.returncode == 1 and "Traceback" not in pbfail.stderr, pbfail.stderr
 
+    # cache --diff rusak / folder cache tak bisa ditulis -> pesan rapi, bukan traceback
+    import shutil as _sh
+    cdir = tempfile.mkdtemp()
+    env2 = {**os.environ, "SCRAPE_CACHE": cdir}
+    pcache = subprocess.run([sys.executable, SCRIPT, base + "/", "--diff"], capture_output=True, text=True,
+                             env=env2)
+    assert pcache.returncode == 0, pcache.stderr
+    broken = os.path.join(cdir, os.listdir(cdir)[0])
+    with open(broken, "w") as f:
+        f.write("{rusak")
+    pcache2 = subprocess.run([sys.executable, SCRIPT, base + "/", "--diff"], capture_output=True, text=True,
+                              env=env2)
+    assert pcache2.returncode == 0 and "baseline" in pcache2.stdout, pcache2.stdout + pcache2.stderr
+    _sh.rmtree(cdir, ignore_errors=True)
+
     # CLI: header salah / timeout 0 / --version
     pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],
                            capture_output=True, text=True)
