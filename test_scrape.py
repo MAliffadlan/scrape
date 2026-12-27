@@ -58,6 +58,12 @@ out, err = m.scrape_one("https://contoh.com", NS)
 assert err and "selector CSS tidak valid" in out, out
 out, err = m.scrape_one("ftp://contoh.com/x", types.SimpleNamespace(sel=None, json=False, csv=False, links=False, diff=False))
 assert err and "hanya mendukung http/https" in out, out
+# skema huruf besar dinormalkan, tanpa skema -> https, skema lain ditolak
+assert m.normalize_url("HTTPS://contoh.com/A") == ("https://contoh.com/A", None), m.normalize_url("HTTPS://contoh.com/A")
+assert m.normalize_url("contoh.com/a") == ("https://contoh.com/a", None)
+assert m.normalize_url("ftp://contoh.com")[1] is not None
+assert m.slug(m.normalize_url("HTTPS://contoh.com/A")[0]) == "contoh.com_A", \
+    m.slug(m.normalize_url("HTTPS://contoh.com/A")[0])
 NESTED = ("<table><tr><td>luar1</td></tr><tr><td><table><tr><td>dalam</td></tr></table></td></tr>"
           "<tr><td>luar2</td></tr></table>")
 assert m.extract_tables(NESTED) == [[["luar1"], ["dalam"], ["luar2"]],
@@ -212,7 +218,7 @@ try:
                          capture_output=True, text=True)
     assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
     pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert pv.stdout.strip() == "scrape 1.2.0", pv.stdout
+    assert pv.stdout.strip() == "scrape 1.2.1", pv.stdout
     pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
                            "--timeout", "5", "--json"], capture_output=True, text=True)
     assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr

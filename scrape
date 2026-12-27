@@ -224,13 +224,24 @@ def validate_selector(sel):
         return f"selector CSS tidak valid: {sel!r} ({str(e).splitlines()[0][:100]})"
 
 
+def normalize_url(url):
+    """Return (url_bersih, error). Tambah https:// kalau tanpa skema, kecilkan skema."""
+    url = url.strip()
+    m_scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://", url)
+    if m_scheme and m_scheme.group(1).lower() not in ("http", "https"):
+        return url, f"hanya mendukung http/https"
+    if not m_scheme:
+        return "https://" + url, None
+    if m_scheme.group(1) != m_scheme.group(1).lower():
+        return m_scheme.group(1).lower() + url[len(m_scheme.group(1)):], None
+    return url, None
+
+
 def scrape_one(url, args):
     """Return (output_string, is_error)."""
-    url = url.strip()
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url) and not re.match(r"^https?://", url):
-        return f"GAGAL ambil {url}: hanya mendukung http/https", True
-    if not re.match(r"^https?://", url):
-        url = "https://" + url
+    url, bad_scheme = normalize_url(url)
+    if bad_scheme:
+        return f"GAGAL ambil {url}: {bad_scheme}", True
     if args.sel:
         bad = validate_selector(args.sel)
         if bad:
@@ -417,7 +428,7 @@ def main():
                     help="header HTTP tambahan (boleh berkali-kali), mis. --header 'Authorization: Bearer x'")
     ap.add_argument("--cookie", help="cookie mentah, mis. --cookie 'session=abc; user=1'")
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
-    ap.add_argument("--version", action="version", version="scrape 1.2.0")
+    ap.add_argument("--version", action="version", version="scrape 1.2.1")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
