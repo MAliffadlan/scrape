@@ -178,6 +178,21 @@ try:
     assert pcache2.returncode == 0 and "baseline" in pcache2.stdout, pcache2.stdout + pcache2.stderr
     _sh.rmtree(cdir, ignore_errors=True)
 
+    # Ctrl-C saat menunggu -> pesan rapi, bukan traceback
+    import signal as _sig, socket as _sock
+    hang = _sock.socket()
+    hang.bind(("127.0.0.1", 0))
+    hang.listen(1)
+    hport = hang.getsockname()[1]
+    slow = subprocess.Popen([sys.executable, SCRIPT, f"http://127.0.0.1:{hport}/", "--timeout", "30"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    conn, _ = hang.accept()          # import selesai & sudah menunggu balasan
+    conn.close()
+    slow.send_signal(_sig.SIGINT)
+    _, serr = slow.communicate(timeout=20)
+    hang.close()
+    assert slow.returncode == 130 and "dibatalkan" in serr and "Traceback" not in serr, (slow.returncode, serr)
+
     # CLI: header salah / timeout 0 / --version
     pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],
                            capture_output=True, text=True)

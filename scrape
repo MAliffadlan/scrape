@@ -475,4 +475,13 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\ndibatalkan", file=sys.stderr)
+        sys.exit(130)
+    except BrokenPipeError:  # output dipipe ke head/less lalu ditutup
+        try:
+            sys.stdout.close()
+        finally:
+            os._exit(0)
