@@ -360,10 +360,29 @@ def interactive(args):
             print("\n" + out)
             continue
         if fmt.get("out"):
-            write_out(out, fmt["out"])
-            print(f"tersimpan -> {fmt['out']} ({len(out)} karakter)")
+            save(out, fmt["out"], url, args)
         else:
             print("\n" + out)
+
+
+def out_target(target, url, args):
+    """Kalau target berupa folder (ada atau diakhiri /), susun nama file di dalamnya."""
+    if os.path.isdir(target) or target.endswith(("/", os.sep)):
+        ext = ".json" if args.json else ".csv" if args.csv else ".md"
+        return os.path.join(target, slug(url) + ext)
+    return target
+
+
+def save(s, target, url, args):
+    """Simpan ke target; cetak pesan. Return True kalau sukses."""
+    path = out_target(target, url, args)
+    try:
+        write_out(s, path)
+    except OSError as e:
+        print(f"GAGAL simpan ke {path}: {e.strerror or e}", file=sys.stderr)
+        return False
+    print(f"tersimpan -> {path} ({len(s)} karakter)", file=sys.stderr)
+    return True
 
 
 def main():
@@ -395,9 +414,13 @@ def main():
 
     if args.file:
         outdir = args.output or "scrape-out"
-        os.makedirs(outdir, exist_ok=True)
-        urls = [l.strip() for l in open(args.file, encoding="utf-8")
-                if l.strip() and not l.startswith("#")]
+        try:
+            os.makedirs(outdir, exist_ok=True)
+            urls = [l.strip() for l in open(args.file, encoding="utf-8")
+                    if l.strip() and not l.startswith("#")]
+        except OSError as e:
+            print(f"GAGAL buka {args.file}: {e.strerror or e}", file=sys.stderr)
+            return 1
         ringkasan, used, gagal = [], set(), 0
         for i, u in enumerate(urls, 1):
             out, err = scrape_one(u, args)
@@ -426,8 +449,7 @@ def main():
         print(out, file=sys.stderr)
         return 1
     if args.output:
-        write_out(out, args.output)
-        print(f"tersimpan -> {args.output} ({len(out)} karakter)", file=sys.stderr)
+        return 0 if save(out, args.output, args.url, args) else 1
     else:
         print(out)
     return 0

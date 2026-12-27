@@ -26,6 +26,7 @@ scrape https://contoh.com --csv            # semua <table> jadi CSV
 scrape https://contoh.com --links          # daftar link absolut unik
 scrape https://contoh.com --diff           # simpan baseline, lalu cetak unified diff kalau berubah
 scrape https://contoh.com -o hasil.md      # simpan ke file
+scrape https://contoh.com -o hasil/        # -o folder -> nama file otomatis (hasil/contoh.com.md)
 scrape https://contoh.com --header "Authorization: Bearer x" --header "X-Api: 1"
 scrape https://contoh.com --cookie "session=abc; user=1"
 scrape https://contoh.com --timeout 30     # batas waktu per request (detik), default 15
@@ -41,6 +42,8 @@ Halaman dibaca sebagai bytes lalu charset dideteksi dari HTML (jadi situs latin-
 Kalau dapat 429/502/503/504, request diulang sekali setelah 1,5 detik. Hanya URL `http://` dan `https://` yang didukung; selector CSS dicek dulu sebelum fetch.
 
 `--header` / `--cookie` hanya dikirim di jalur HTTP. Kalau halaman akhirnya dibuka lewat Chromium, muncul peringatan di stderr karena `--dump-dom` tidak membawa header custom. `--timeout` berlaku untuk request HTTP dan proses Chromium (minimal 5 detik untuk Chromium).
+
+`-o` boleh menunjuk folder (path yang sudah ada atau diakhiri `/`) — file disimpan dengan nama otomatis di dalamnya. Gagal simpan / file daftar URL tidak ada dilaporkan rapi dengan exit 1, bukan traceback. Nama header kosong, nilai header berisi baris baru, dan cookie berisi baris baru ditolak (header injection).
 
 ## Tes
 

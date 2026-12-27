@@ -136,6 +136,25 @@ try:
                             capture_output=True, text=True)
     assert pbad2.returncode == 2 and "nama header tidak valid" in pbad2.stderr, pbad2.stderr
 
+    # -o folder (dengan / atau folder yang sudah ada) -> file disusun di dalamnya
+    d = tempfile.mkdtemp()
+    pdir = subprocess.run([sys.executable, SCRIPT, base + "/", "-o", d + "/", "--json"],
+                           capture_output=True, text=True)
+    assert pdir.returncode == 0 and any(x.startswith("127.0.0.1") and x.endswith(".json")
+                                        for x in os.listdir(d)), os.listdir(d)
+    pdir2 = subprocess.run([sys.executable, SCRIPT, base + "/", "-o", d], capture_output=True, text=True)
+    assert pdir2.returncode == 0 and any(x.startswith("127.0.0.1") and x.endswith(".md")
+                                         for x in os.listdir(d)), os.listdir(d)
+    # -o ke path yang tidak bisa ditulis -> pesan rapi, exit 1 (bukan traceback)
+    pno = subprocess.run([sys.executable, SCRIPT, base + "/", "-o", "/proc/x/y.md"],
+                          capture_output=True, text=True)
+    assert pno.returncode == 1 and "GAGAL simpan" in pno.stderr, pno.stdout + pno.stderr
+    assert "Traceback" not in pno.stderr, pno.stderr
+    # file URL tidak ada -> pesan rapi, exit 1
+    pmiss = subprocess.run([sys.executable, SCRIPT, "-f", os.path.join(d, "tidakada.txt")],
+                            capture_output=True, text=True)
+    assert pmiss.returncode == 1 and "GAGAL buka" in pmiss.stderr, pmiss.stdout + pmiss.stderr
+
     # CLI: header salah / timeout 0 / --version
     pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],
                            capture_output=True, text=True)
