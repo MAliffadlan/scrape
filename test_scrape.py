@@ -220,7 +220,7 @@ try:
                          capture_output=True, text=True)
     assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
     pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert pv.stdout.strip() == "scrape 1.2.1", pv.stdout
+    assert pv.stdout.strip() == "scrape 1.2.2", pv.stdout
     pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
                            "--timeout", "5", "--json"], capture_output=True, text=True)
     assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr

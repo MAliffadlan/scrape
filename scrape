@@ -455,7 +455,7 @@ def main():
                     help="header HTTP tambahan (boleh berkali-kali), mis. --header 'Authorization: Bearer x'")
     ap.add_argument("--cookie", help="cookie mentah, mis. --cookie 'session=abc; user=1'")
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
-    ap.add_argument("--version", action="version", version="scrape 1.2.1")
+    ap.add_argument("--version", action="version", version="scrape 1.2.2")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
