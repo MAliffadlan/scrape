@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # scrape - ambil isi halaman web jadi markdown/json/csv bersih.
 # Usage: scrape <url> [opsi]  |  scrape (mode interaktif)
-import argparse, difflib, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import argparse, difflib, glob, hashlib, json, math, os, re, shutil, subprocess, sys, time
 import urllib.parse
 
 import warnings
@@ -30,6 +30,16 @@ def find_chrome():
     return None
 
 
+def _merge_headers(base, extra):
+    """Gabung header tanpa duplikat beda huruf (HTTP header case-insensitive)."""
+    out = {}
+    for k, v in list(base.items()) + list(extra.items()):
+        for old in [o for o in out if o.lower() == k.lower()]:
+            del out[old]
+        out[k] = v
+    return out
+
+
 def build_headers(header_list=None, cookie=None):
     h = {}
     for item in header_list or []:
@@ -41,11 +51,11 @@ def build_headers(header_list=None, cookie=None):
             raise ValueError(f"nama header tidak valid: {item!r}")
         if "\n" in v or "\r" in v:
             raise ValueError(f"nilai header tidak boleh berisi baris baru: {item!r}")
-        h[k] = v.strip()
+        h = _merge_headers(h, {k: v.strip()})
     if cookie:
         if "\n" in cookie or "\r" in cookie:
             raise ValueError("cookie tidak boleh berisi baris baru")
-        h["Cookie"] = cookie
+        h = _merge_headers(h, {"Cookie": cookie})
     return h
 
 
@@ -64,7 +74,7 @@ CHALLENGE_MARKERS = (b"cf-browser-verification", b"__cf_chl", b"Just a moment...
 def fetch_http(url, headers=None, timeout=TIMEOUT):
     h = {"User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"}
     if headers:
-        h.update(headers)
+        h = _merge_headers(h, headers)
     for attempt in (1, 2):
         r = httpx.get(url, headers=h, follow_redirects=True, timeout=timeout)
         if r.status_code in (429, 502, 503, 504) and attempt == 1:
@@ -225,8 +235,12 @@ def slug(url):
     return base or "page"
 
 
-def load_cache(url):
-    p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
+def cache_path(key):
+    return os.path.join(CACHE, hashlib.sha1(key.encode()).hexdigest() + ".json")
+
+
+def load_cache(url, sel=None):
+    p = cache_path(url + (f"#{sel}" if sel else ""))
     if os.path.exists(p):
         try:
             with open(p, encoding="utf-8") as f:
@@ -236,11 +250,11 @@ def load_cache(url):
     return None
 
 
-def save_cache(url, text):
+def save_cache(url, text, sel=None):
     os.makedirs(CACHE, exist_ok=True)
-    p = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump({"url": url, "hash": hashlib.sha256(text.encode()).hexdigest(), "text": text}, f)
+    with open(cache_path(url + (f"#{sel}" if sel else "")), "w", encoding="utf-8") as f:
+        json.dump({"url": url, "sel": sel, "hash": hashlib.sha256(text.encode()).hexdigest(),
+                   "text": text}, f)
 
 
 def validate_selector(sel):
@@ -252,16 +266,33 @@ def validate_selector(sel):
 
 
 def normalize_url(url):
-    """Return (url_bersih, error). Tambah https:// kalau tanpa skema, kecilkan skema."""
+    """Return (url_bersih, error). Tambah https:// kalau tanpa skema, kecilkan skema, encode spasi."""
     url = url.strip()
     m_scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://", url)
     if m_scheme and m_scheme.group(1).lower() not in ("http", "https"):
         return url, f"hanya mendukung http/https"
     if not m_scheme:
-        return "https://" + url, None
-    if m_scheme.group(1) != m_scheme.group(1).lower():
-        return m_scheme.group(1).lower() + url[len(m_scheme.group(1)):], None
-    return url, None
+        url = "https://" + url
+    elif m_scheme.group(1) != m_scheme.group(1).lower():
+        url = m_scheme.group(1).lower() + url[len(m_scheme.group(1)):]
+    # spasi & karakter non-ASCII di path/query harus di-encode; host (IDN) biar diurus httpx
+    parts = urllib.parse.urlsplit(url)
+    if parts.hostname and any(ord(c) > 127 for c in parts.hostname):
+        try:
+            host = parts.hostname.encode("idna").decode("ascii")
+            auth = parts.netloc.rpartition("@")[0]
+            port = f":{parts.port}" if parts.port else ""
+            netloc = (auth + "@" if auth else "") + host + port
+            parts = parts._replace(netloc=netloc)
+        except (UnicodeError, ValueError):
+            pass
+    path = urllib.parse.quote(parts.path, safe="/%:@!$&'()*+,;=-._~")
+    query = urllib.parse.quote(parts.query, safe="=&%+:@!$'()*,;/-._~?")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment)), None
+
+
+def valid_timeout(v):
+    return isinstance(v, (int, float)) and math.isfinite(v) and v > 0
 
 
 def scrape_one(url, args):
@@ -290,10 +321,14 @@ def scrape_one(url, args):
 
     if args.diff:
         try:
-            prev = load_cache(url)
-            save_cache(url, text)
+            prev = load_cache(url, args.sel)
+            save_cache(url, text, args.sel)
         except OSError as e:
             return f"GAGAL cache {url}: {e.strerror or e}", True
+        if prev:
+            if not isinstance(prev, dict) or not isinstance(prev.get("hash"), str) \
+                    or not isinstance(prev.get("text"), str):
+                prev = None  # cache rusak strukturnya -> anggap belum ada baseline
         if not prev:
             return f"baseline disimpan untuk {url} ({len(text)} karakter). Jalankan lagi nanti untuk bandingin.", False
         if prev["hash"] == hashlib.sha256(text.encode()).hexdigest():
@@ -343,7 +378,8 @@ def interactive(args):
     print("            /header Nama: Nilai  /cookie a=b; c=d  /timeout <detik>")
     print("            /help  /q")
     print("=" * 56)
-    fmt = {}
+    fmt = {"out": args.output} if args.output else {}
+    args.headers = getattr(args, "headers", None) or {}
     while True:
         try:
             url = input("\nlink> ").strip()
@@ -361,9 +397,13 @@ def interactive(args):
                 args.csv, args.json, args.links, args.diff = True, False, False, False
             elif cmd == "/links":
                 args.links, args.json, args.csv, args.diff = True, False, False, False
+                args.sel = None
             elif cmd == "/diff":
                 args.diff, args.json, args.csv, args.links = True, False, False, False
             elif cmd == "/sel":
+                if arg and (args.links or args.csv):
+                    print("--sel tidak dipakai bersama --links/--csv")
+                    continue
                 if arg and validate_selector(arg):
                     print(validate_selector(arg))
                     continue
@@ -392,8 +432,10 @@ def interactive(args):
             elif cmd == "/timeout":
                 try:
                     val = float(arg)
-                    assert val > 0
-                except Exception:
+                except ValueError:
+                    print("timeout tidak valid:", arg)
+                    continue
+                if not valid_timeout(val):
                     print("timeout tidak valid:", arg)
                     continue
                 args.timeout = val
@@ -455,7 +497,7 @@ def main():
                     help="header HTTP tambahan (boleh berkali-kali), mis. --header 'Authorization: Bearer x'")
     ap.add_argument("--cookie", help="cookie mentah, mis. --cookie 'session=abc; user=1'")
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
-    ap.add_argument("--version", action="version", version="scrape 1.2.2")
+    ap.add_argument("--version", action="version", version="scrape 1.2.3")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")
@@ -465,8 +507,10 @@ def main():
         args.headers = build_headers(args.header, args.cookie)
     except ValueError as e:
         ap.error(str(e))
-    if args.timeout <= 0:
-        ap.error("--timeout harus lebih dari 0")
+    if args.file and args.url:
+        ap.error("pilih salah satu: URL atau -f (file daftar URL)")
+    if not valid_timeout(args.timeout):
+        ap.error("--timeout harus angka positif yang wajar (mis. 15)")
 
     if args.file:
         outdir = args.output or "scrape-out"
@@ -476,8 +520,8 @@ def main():
             print(f"GAGAL buat folder {outdir}: {e.strerror or e}", file=sys.stderr)
             return 1
         try:
-            urls = [l.strip() for l in open(args.file, encoding="utf-8")
-                    if l.strip() and not l.startswith("#")]
+            urls = [l.strip() for l in open(args.file, encoding="utf-8-sig")
+                    if l.strip() and not l.strip().startswith("#")]
         except OSError as e:
             print(f"GAGAL buka {args.file}: {e.strerror or e}", file=sys.stderr)
             return 1
@@ -485,10 +529,11 @@ def main():
         for i, u in enumerate(urls, 1):
             out, err = scrape_one(u, args)
             ext = ".json" if args.json else ".csv" if args.csv else ".md"
-            name = slug(u) + ext
+            su = slug(normalize_url(u)[0])
+            name = su + ext
             n = 2
             while name in used:  # URL beda query bisa punya slug sama -> jangan saling timpa
-                name = f"{slug(u)}-{n}{ext}"
+                name = f"{su}-{n}{ext}"
                 n += 1
             used.add(name)
             if not err:
@@ -498,7 +543,8 @@ def main():
                     err = f"GAGAL simpan {name}: {e.strerror or e}"
             if err:
                 gagal += 1
-            ringkasan.append({"url": u, "file": None if err else name, "error": err or None})
+            ringkasan.append({"url": u, "file": None if err else name,
+                               "error": out if err else None})
             print(f"[{i}/{len(urls)}] {'GAGAL' if err else 'OK'} {u}", file=sys.stderr)
         try:
             write_out(json.dumps(ringkasan, ensure_ascii=False, indent=2), os.path.join(outdir, "ringkasan.json"))

@@ -2,7 +2,9 @@
 # Tes cepat fungsi inti scrape (tanpa jaringan). Jalankan: /usr/bin/python3 ~/.local/share/scrape/test_scrape.py
 import importlib.machinery, importlib.util, os, sys, types, tempfile
 
-SCRIPT = os.environ.get("SCRAPE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "scrape")
+SCRIPT = os.environ.get("SCRAPE") or next(
+    (p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "scrape"),
+                  os.path.expanduser("~/bin/scrape")) if os.path.exists(p)), "scrape")
 loader = importlib.machinery.SourceFileLoader("scrape_mod", SCRIPT)
 spec = importlib.util.spec_from_loader("scrape_mod", loader)
 m = importlib.util.module_from_spec(spec)
@@ -34,6 +36,11 @@ m.save_cache("https://x", "isi awal")
 assert m.load_cache("https://x")["text"] == "isi awal"
 m.save_cache("https://x", "isi baru")
 assert m.load_cache("https://x")["text"] == "isi baru"
+# selector berbeda tidak boleh saling timpa cache
+m.save_cache("https://x", "khusus A", sel="div.a")
+assert m.load_cache("https://x", sel="div.a")["text"] == "khusus A"
+assert m.load_cache("https://x")["text"] == "isi baru"
+assert m.load_cache("https://x", sel="div.b") is None
 
 # regresi: XHTML dengan deklarasi encoding XML tidak boleh bikin lxml meledak
 XHTML = ('<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml">'
@@ -193,7 +200,67 @@ try:
     pcache2 = subprocess.run([sys.executable, SCRIPT, base + "/", "--diff"], capture_output=True, text=True,
                               env=env2)
     assert pcache2.returncode == 0 and "baseline" in pcache2.stdout, pcache2.stdout + pcache2.stderr
+    # JSON valid tapi strukturnya salah (tanpa 'hash') -> jangan KeyError
+    with open(broken, "w") as f:
+        f.write('{"a": 1}')
+    pcache3 = subprocess.run([sys.executable, SCRIPT, base + "/", "--diff"], capture_output=True, text=True,
+                              env=env2)
+    assert pcache3.returncode == 0 and "baseline" in pcache3.stdout, pcache3.stdout + pcache3.stderr
+    assert "Traceback" not in pcache3.stderr, pcache3.stderr
     _sh.rmtree(cdir, ignore_errors=True)
+
+    # header case-insensitive: user-agent kecil menimpa UA default, COOKIE + --cookie tidak dobel
+    hdr_ci = m.build_headers(["user-agent: kecil", "COOKIE: x=1"], "y=2")
+    assert list(hdr_ci) == ["user-agent", "Cookie"], hdr_ci
+    merged = m._merge_headers({"User-Agent": "default", "Accept-Language": "id"}, hdr_ci)
+    assert merged["user-agent"] == "kecil" and "User-Agent" not in merged, merged
+    assert merged["Cookie"] == "y=2" and "COOKIE" not in merged, merged
+
+    # timeout nan/inf/negatif ditolak; timeout valid diterima
+    for bad_t in ("nan", "inf", "-1", "abc", "0"):
+        pbt = subprocess.run([sys.executable, SCRIPT, base + "/", "--timeout", bad_t],
+                              capture_output=True, text=True)
+        assert pbt.returncode == 2, (bad_t, pbt.returncode, pbt.stderr)
+    # URL dengan spasi/unicode di-encode; host IDN jadi punycode
+    nu, ne = m.normalize_url("https://contoh.com/halaman dengan spasi?q=a b")
+    assert ne is None and nu == "https://contoh.com/halaman%20dengan%20spasi?q=a%20b", nu
+    nu2, _ = m.normalize_url("https://id.wikipedia.org/wiki/Kucing")
+    assert nu2 == "https://id.wikipedia.org/wiki/Kucing", nu2
+    nu3, _ = m.normalize_url("https://contoh.com/caf\u00e9")
+    assert "%C3%A9" in nu3, nu3
+
+    # -f + URL barengan ditolak; BOM dan komentar berspasi di daftar URL ditangani
+    pboth = subprocess.run([sys.executable, SCRIPT, base + "/", "-f", os.path.join(cdir or tempfile.mkdtemp(), "x.txt")],
+                            capture_output=True, text=True)
+    assert pboth.returncode == 2 and "pilih salah satu" in pboth.stderr, pboth.stderr
+    tmpb = tempfile.mkdtemp()
+    urls_bom = os.path.join(tmpb, "urls.txt")
+    with open(urls_bom, "w", encoding="utf-8-sig") as f:
+        f.write("  # komentar pakai spasi\n" + base + "/\n")
+    p_bom = subprocess.run([sys.executable, SCRIPT, "-f", urls_bom, "-o", os.path.join(tmpb, "out")],
+                            capture_output=True, text=True)
+    assert p_bom.returncode == 0, p_bom.stderr
+    assert "GAGAL" not in p_bom.stderr, p_bom.stderr
+    assert any(x.endswith(".md") for x in os.listdir(os.path.join(tmpb, "out"))), os.listdir(os.path.join(tmpb, "out"))
+    # batch ringkasan.json memuat pesan error, bukan boolean true
+    bad2 = os.path.join(tmpb, "bad.txt")
+    with open(bad2, "w") as f:
+        f.write("http://127.0.0.1:1/mati\n")
+    p_bad = subprocess.run([sys.executable, SCRIPT, "-f", bad2, "-o", os.path.join(tmpb, "out2")],
+                            capture_output=True, text=True)
+    assert p_bad.returncode == 1, p_bad.returncode
+    ring = json.load(open(os.path.join(tmpb, "out2", "ringkasan.json")))
+    assert isinstance(ring[0]["error"], str) and "GAGAL" in ring[0]["error"], ring
+    # mode interaktif membawa -o dari CLI dan menolak timeout nan
+    pint_out = subprocess.run([sys.executable, SCRIPT, "-o", os.path.join(tmpb, "iout.md")],
+                               input=base + "/\n/timeout nan\n/q\n", capture_output=True, text=True)
+    assert "timeout tidak valid: nan" in pint_out.stdout, pint_out.stdout
+    assert os.path.isfile(os.path.join(tmpb, "iout.md")), os.listdir(tmpb)
+    # interaktif: /sel ditolak saat mode --links aktif, /links mematikan --sel
+    pint2 = subprocess.run([sys.executable, SCRIPT],
+                            input="/sel div.produk\n/links\n/sel a\n/q\n", capture_output=True, text=True)
+    assert "--sel tidak dipakai bersama --links/--csv" in pint2.stdout, pint2.stdout
+    assert "ok: /links" in pint2.stdout, pint2.stdout
 
     # Ctrl-C saat menunggu -> pesan rapi, bukan traceback
     import signal as _sig, socket as _sock
@@ -220,7 +287,7 @@ try:
                          capture_output=True, text=True)
     assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
     pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert pv.stdout.strip() == "scrape 1.2.2", pv.stdout
+    assert pv.stdout.strip() == "scrape 1.2.3", pv.stdout
     pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
                            "--timeout", "5", "--json"], capture_output=True, text=True)
     assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr

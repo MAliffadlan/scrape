@@ -47,6 +47,8 @@ Kalau dapat 429/502/503/504, request diulang sekali setelah 1,5 detik. Hanya URL
 
 `-o` boleh menunjuk folder (path yang sudah ada atau diakhiri `/`) — file disimpan dengan nama otomatis di dalamnya. Gagal simpan / file daftar URL tidak ada dilaporkan rapi dengan exit 1, bukan traceback. Nama header kosong, nilai header berisi baris baru, dan cookie berisi baris baru ditolak (header injection).
 
+Nama header tidak peka huruf besar-kecil: `--header "user-agent: ..."` menimpa User-Agent bawaan, dan `COOKIE:` + `--cookie` tidak menghasilkan dua header Cookie. `--timeout` harus angka positif wajar (nan/inf/0 ditolak). Spasi dan huruf non-ASCII di path/query URL di-encode otomatis. File daftar URL boleh ada BOM UTF-8 dan komentar dengan spasi di depan; `-f` tidak bisa digabung dengan URL posisional. Cache `--diff` dipisah per selector. `-o` yang diberikan di mode interaktif ikut dipakai.
+
 ## Tes
 
 ```bash
