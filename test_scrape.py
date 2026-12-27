@@ -210,7 +210,9 @@ try:
     hang.close()
     assert slow.returncode == 130 and "dibatalkan" in serr and "Traceback" not in serr, (slow.returncode, serr)
 
-    # CLI: header salah / timeout 0 / --version
+    # 429 dites di luar (butuh server), 403 harus memuat petunjuk login/cookie
+    assert "403" in m._short_err(RuntimeError("HTTP 403")) and "cookie" in m._short_err(RuntimeError("HTTP 403"))
+    assert m._short_err(RuntimeError("Temporary failure in name resolution")) == "domain tidak ditemukan"
     pbad = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "bukan-header"],
                            capture_output=True, text=True)
     assert pbad.returncode == 2 and "Nama: Nilai" in pbad.stderr, pbad.stderr

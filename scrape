@@ -53,6 +53,14 @@ class NotWebPage(RuntimeError):
     """Konten bukan halaman web (PDF/gambar/dll) — fallback browser tidak akan menolong."""
 
 
+class Blocked(RuntimeError):
+    """Halaman diproteksi bot-check (Cloudflare/dll) — fallback browser biasanya juga gagal."""
+
+
+CHALLENGE_MARKERS = (b"cf-browser-verification", b"__cf_chl", b"Just a moment...",
+                     b"Attention Required! | Cloudflare", b"Checking your browser before accessing")
+
+
 def fetch_http(url, headers=None, timeout=TIMEOUT):
     h = {"User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"}
     if headers:
@@ -64,6 +72,9 @@ def fetch_http(url, headers=None, timeout=TIMEOUT):
             continue
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}")
+        low = r.content[:6000].lower()
+        if any(mark.lower() in low for mark in CHALLENGE_MARKERS):
+            raise Blocked("halaman diproteksi bot-check (Cloudflare), tidak bisa diambil tanpa browser sungguhan")
         ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
         if ctype and not (ctype.startswith("text/") or "html" in ctype or "xml" in ctype
                           or "json" in ctype or ctype == "application/octet-stream"):
@@ -105,12 +116,25 @@ def _short_err(e):
     msg = str(e)
     if "NameResolution" in msg or "Name or service not known" in msg or "getaddrinfo" in msg:
         return "domain tidak ditemukan"
+    if "Temporary failure in name resolution" in msg:
+        return "domain tidak ditemukan"
     if "Connection refused" in msg or "ConnectionRefused" in type(e).__name__:
         return "koneksi ditolak"
     if "timed out" in msg.lower() or "Timeout" in type(e).__name__:
         return "timeout"
+    if isinstance(e, Blocked) or "bot-check" in msg:
+        return msg if "bot-check" in msg else "halaman diproteksi bot-check"
+    if isinstance(e, NotWebPage):
+        return msg
     m = re.search(r"HTTP \d+", msg)
-    return m.group(0) if m else msg[:120]
+    if m:
+        code = m.group(0)
+        if code in ("HTTP 401", "HTTP 403"):
+            return f"{code} (ditolak server — kemungkinan butuh login, cookie, atau proteksi bot)"
+        if code == "HTTP 429":
+            return f"{code} (terlalu banyak request, coba lagi nanti)"
+        return code
+    return msg[:120]
 
 
 def get_page(url, args):
@@ -138,6 +162,9 @@ def get_page(url, args):
         except Exception:
             if html is None:
                 raise RuntimeError(_short_err(err) if err else "gagal ambil halaman")
+    if not text.strip() and err is not None:
+        # HTTP gagal (mis. 403 bot-check) dan browser pun tak dapat teks: laporkan error asli
+        raise RuntimeError(_short_err(err))
     return html, text, via
 
 
