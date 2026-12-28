@@ -75,7 +75,8 @@ class HttpStatus(RuntimeError):
 
 
 CHALLENGE_MARKERS = (b"cf-browser-verification", b"__cf_chl", b"Just a moment...",
-                     b"Attention Required! | Cloudflare", b"Checking your browser before accessing")
+                     b"Attention Required! | Cloudflare", b"Checking your browser before accessing",
+                     b"anubis_challenge", b"Making sure you're not a bot")
 
 
 def fetch_http(url, headers=None, timeout=TIMEOUT):
@@ -91,7 +92,7 @@ def fetch_http(url, headers=None, timeout=TIMEOUT):
             raise HttpStatus(r.status_code)
         low = r.content[:6000].lower()
         if any(mark.lower() in low for mark in CHALLENGE_MARKERS):
-            raise Blocked("halaman diproteksi bot-check (Cloudflare), tidak bisa diambil tanpa browser sungguhan")
+            raise Blocked("halaman diproteksi bot-check (Cloudflare/Anubis), tidak bisa diambil tanpa browser sungguhan")
         ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
         if ctype and not (ctype.startswith("text/") or "html" in ctype or "xml" in ctype
                           or "json" in ctype or ctype == "application/octet-stream"):
@@ -111,7 +112,13 @@ def fetch_browser(url, timeout=TIMEOUT):
         capture_output=True, text=True, timeout=max(5, timeout))
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(f"chromium gagal: {out.stderr.strip()[:200]}")
-    return out.stdout.encode("utf-8")
+    dom = out.stdout.encode("utf-8")
+    low = dom[:6000].lower()
+    if any(mark.lower() in low for mark in CHALLENGE_MARKERS):
+        # browser pun tetap disajikan halaman challenge (Anubis/Cloudflare) — jangan
+        # dilaporkan sebagai konten sah
+        raise Blocked("halaman diproteksi bot-check, browser headless juga tidak lolos")
+    return dom
 
 
 def _tree(html):
@@ -515,7 +522,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
     ap.add_argument("--delay", type=float, default=0.5,
                     metavar="DETIK", help="jeda antar URL di mode -f (default 0.5, 0 = tanpa jeda)")
-    ap.add_argument("--version", action="version", version="scrape 1.2.5")
+    ap.add_argument("--version", action="version", version="scrape 1.2.7")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")

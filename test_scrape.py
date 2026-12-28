@@ -104,6 +104,17 @@ class _H(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/anubis":
+            # Anubis (proof-of-work) balas HTTP 200 berisi halaman challenge:
+            # dulu ini lolos dan dilaporkan sebagai konten sah
+            body = (b'<html><head><title>Making sure you\'re not a bot!</title></head><body>'
+                    b'<script id="anubis_challenge" type="application/json">{"rules":{}}</script>'
+                    b'<p>' + b'Please wait while we verify you. ' * 10 + b'</p></body></html>')
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/404":
             # 404 tapi body tetap HTML berisi teks: dulu ini dilaporkan OK
             self.send_response(404)
@@ -144,6 +155,13 @@ try:
     t404 = time.time()
     subprocess.run([sys.executable, SCRIPT, base + "/404", "--timeout", "5"], capture_output=True)
     assert time.time() - t404 < 3.5, "404 seharusnya tidak mencoba browser"
+
+    # Anubis/proof-of-work: HTTP 200 tapi isinya halaman challenge -> harus GAGAL jelas,
+    # bukan dilaporkan sebagai konten sah (lore.kernel.org begini)
+    panu = subprocess.run([sys.executable, SCRIPT, base + "/anubis", "--timeout", "5"],
+                          capture_output=True, text=True)
+    assert panu.returncode == 1, (panu.returncode, panu.stdout, panu.stderr)
+    assert "bot-check" in panu.stderr, panu.stderr
 
     # header & cookie custom ikut terkirim, UA default tetap
     hdr = m.build_headers(["X-Uji: halo", "Authorization: Bearer abc"], "a=1; b=2")
@@ -329,7 +347,7 @@ try:
                          capture_output=True, text=True)
     assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
     pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert pv.stdout.strip() == "scrape 1.2.5", pv.stdout
+    assert pv.stdout.strip() == "scrape 1.2.7", pv.stdout
     pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
                            "--timeout", "5", "--json"], capture_output=True, text=True)
     assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr
