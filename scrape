@@ -76,7 +76,17 @@ class HttpStatus(RuntimeError):
 
 CHALLENGE_MARKERS = (b"cf-browser-verification", b"__cf_chl", b"Just a moment...",
                      b"Attention Required! | Cloudflare", b"Checking your browser before accessing",
-                     b"anubis_challenge", b"Making sure you're not a bot")
+                     b"anubis_challenge", b"Making sure you're not a bot",
+                     b"js_challenge", b"prove your humanity")
+
+# halaman yang isinya cuma "nyalakan JavaScript dulu" (x.com, tokopedia)
+JS_MARKERS = (b"javascript is disabled", b"memerlukan javascript", b"aktifkan javascript",
+              b"enable javascript to")
+
+
+def _butuh_js(text):
+    low = text.lower()
+    return len(text.strip()) < 500 and any(m.decode() in low for m in JS_MARKERS)
 
 
 def fetch_http(url, headers=None, timeout=TIMEOUT):
@@ -183,7 +193,7 @@ def get_page(url, args):
         err = e
     except Exception as e:
         err = e
-    if html is None or len(text.strip()) < 100:
+    if html is None or len(text.strip()) < 100 or _butuh_js(text):
         try:
             html2 = fetch_browser(url, timeout)
             text2 = extract_text(html2, url, args.sel)
@@ -192,9 +202,13 @@ def get_page(url, args):
                 if headers:
                     print("peringatan: --header/--cookie hanya dikirim di jalur HTTP, "
                           "fallback Chromium tidak membawanya", file=sys.stderr)
-        except Exception:
+        except Exception as e2:
             if html is None:
                 raise RuntimeError(_short_err(err) if err else "gagal ambil halaman")
+            err = err or e2  # browser gagal (bot-check) — pesannya lebih jelas dari "teks kosong"
+    if _butuh_js(text):
+        # halaman cuma bilang "nyalakan JavaScript" — itu bukan isi artikel
+        raise RuntimeError("halaman butuh JavaScript, isi asli tidak ada di HTML")
     if not text.strip() and err is not None:
         # HTTP gagal (mis. 403 bot-check) dan browser pun tak dapat teks: laporkan error asli
         raise RuntimeError(_short_err(err))
@@ -336,6 +350,9 @@ def scrape_one(url, args):
         if args.sel:
             return f"GAGAL ambil {url}: tidak ada elemen yang cocok dengan selector {args.sel!r}", True
         return f"GAGAL ambil {url}: halaman tidak berisi teks yang bisa diekstrak", True
+    if len(text.strip()) < 300 and not args.sel:
+        print(f"peringatan: hasil cuma {len(text.strip())} karakter — kemungkinan halaman "
+              "butuh login atau JavaScript", file=sys.stderr)
 
     try:
         meta = extract_meta(html, url)
@@ -522,7 +539,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=TIMEOUT, help="batas waktu per request (detik), default 15")
     ap.add_argument("--delay", type=float, default=0.5,
                     metavar="DETIK", help="jeda antar URL di mode -f (default 0.5, 0 = tanpa jeda)")
-    ap.add_argument("--version", action="version", version="scrape 1.2.7")
+    ap.add_argument("--version", action="version", version="scrape 1.2.8")
     args = ap.parse_args()
     if sum([args.json, args.csv, args.links, args.diff]) > 1:
         ap.error("pilih salah satu: --json / --csv / --links / --diff")

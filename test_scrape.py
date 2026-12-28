@@ -115,6 +115,16 @@ class _H(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/jsonly":
+            # halaman cuma bilang "nyalakan JavaScript" (x.com, tokopedia): bukan isi
+            body = (b'<html><head><title>Toko</title></head><body><noscript>'
+                    b'Website ini memerlukan javascript untuk dapat ditampilkan.</noscript>'
+                    b'<p>memerlukan javascript</p></body></html>')
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/404":
             # 404 tapi body tetap HTML berisi teks: dulu ini dilaporkan OK
             self.send_response(404)
@@ -162,6 +172,12 @@ try:
                           capture_output=True, text=True)
     assert panu.returncode == 1, (panu.returncode, panu.stdout, panu.stderr)
     assert "bot-check" in panu.stderr, panu.stderr
+
+    # halaman "butuh JavaScript" juga bukan konten sah (x.com, tokopedia)
+    pjs = subprocess.run([sys.executable, SCRIPT, base + "/jsonly", "--timeout", "5"],
+                         capture_output=True, text=True)
+    assert pjs.returncode == 1, (pjs.returncode, pjs.stdout, pjs.stderr)
+    assert "butuh JavaScript" in pjs.stderr, pjs.stderr
 
     # header & cookie custom ikut terkirim, UA default tetap
     hdr = m.build_headers(["X-Uji: halo", "Authorization: Bearer abc"], "a=1; b=2")
@@ -347,7 +363,7 @@ try:
                          capture_output=True, text=True)
     assert pt.returncode == 2 and "timeout" in pt.stderr, pt.stderr
     pv = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert pv.stdout.strip() == "scrape 1.2.7", pv.stdout
+    assert pv.stdout.strip() == "scrape 1.2.8", pv.stdout
     pok = subprocess.run([sys.executable, SCRIPT, base + "/", "--header", "X-Uji: cli",
                            "--timeout", "5", "--json"], capture_output=True, text=True)
     assert pok.returncode == 0 and json.loads(pok.stdout)["title"] == "Caf\u00e9", pok.stdout + pok.stderr
